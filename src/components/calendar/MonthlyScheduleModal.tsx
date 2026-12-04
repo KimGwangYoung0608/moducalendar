@@ -11,7 +11,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { User, Category } from '@/types/calendar';
+import { User, Category, RecurringInfo } from '@/types/calendar';
+import { WEEKDAY_LABELS } from '@/utils/monthlyRecurrence';
+import { cn } from '@/lib/utils';
 
 interface MonthlyScheduleModalProps {
   isOpen: boolean;
@@ -22,6 +24,7 @@ interface MonthlyScheduleModalProps {
     description: string;
     userId: string;
     categoryId: string;
+    recurring: RecurringInfo;
   }) => void;
   users: User[];
   categories: Category[];
@@ -31,8 +34,11 @@ interface MonthlyScheduleModalProps {
     description: string;
     userId: string;
     categoryId: string;
+    recurring?: RecurringInfo;
   } | null;
 }
+
+type Mode = 'day' | 'weekday';
 
 export function MonthlyScheduleModal({
   isOpen,
@@ -42,26 +48,56 @@ export function MonthlyScheduleModal({
   categories,
   editingSchedule,
 }: MonthlyScheduleModalProps) {
+  const [mode, setMode] = useState<Mode>('day');
   const [day, setDay] = useState<string>('1');
+  const [week, setWeek] = useState<string>('1');
+  const [isLastWeek, setIsLastWeek] = useState(false);
+  const [weekday, setWeekday] = useState<string>('3'); // 수요일 기본
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [userId, setUserId] = useState(users[0]?.id || 'none');
   const [categoryId, setCategoryId] = useState('none');
 
+  const resetToDefaults = () => {
+    setMode('day');
+    setDay('1');
+    setWeek('1');
+    setIsLastWeek(false);
+    setWeekday('3');
+    setTitle('');
+    setDescription('');
+    setUserId(users[0]?.id || 'none');
+    setCategoryId('none');
+  };
+
   // Reset form when modal opens/closes or editing schedule changes
   useEffect(() => {
-    if (isOpen && editingSchedule) {
-      setDay(String(editingSchedule.day));
+    if (!isOpen) return;
+
+    if (editingSchedule) {
+      const r: RecurringInfo =
+        editingSchedule.recurring ?? { mode: 'day', day: editingSchedule.day };
+
+      if (r.mode === 'weekday') {
+        setMode('weekday');
+        setWeekday(String(r.weekday ?? 0));
+        setIsLastWeek(Boolean(r.isLast));
+        setWeek(String(r.week ?? 1));
+        setDay('1');
+      } else {
+        setMode('day');
+        setDay(String(r.day ?? 1));
+        setWeek('1');
+        setIsLastWeek(false);
+        setWeekday('3');
+      }
+
       setTitle(editingSchedule.title);
       setDescription(editingSchedule.description);
-      setUserId(editingSchedule.userId);
-      setCategoryId(editingSchedule.categoryId);
-    } else if (isOpen && !editingSchedule) {
-      setDay('1');
-      setTitle('');
-      setDescription('');
-      setUserId(users[0]?.id || 'none');
-      setCategoryId('none');
+      setUserId(editingSchedule.userId || 'none');
+      setCategoryId(editingSchedule.categoryId || 'none');
+    } else {
+      resetToDefaults();
     }
   }, [isOpen, editingSchedule, users]);
 
@@ -69,11 +105,28 @@ export function MonthlyScheduleModal({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    
-    const dayNum = parseInt(day);
-    if (isNaN(dayNum) || dayNum < 1 || dayNum > 31) {
-      alert('1~31 사이의 날짜를 입력해주세요.');
-      return;
+
+    let recurring: RecurringInfo;
+
+    if (mode === 'day') {
+      const dayNum = parseInt(day, 10);
+      if (isNaN(dayNum) || dayNum < 1 || dayNum > 31) {
+        alert('1~31 사이의 날짜를 입력해주세요.');
+        return;
+      }
+      recurring = { mode: 'day', day: dayNum };
+    } else {
+      const weekdayNum = parseInt(weekday, 10);
+      if (isLastWeek) {
+        recurring = { mode: 'weekday', weekday: weekdayNum, isLast: true };
+      } else {
+        const weekNum = parseInt(week, 10);
+        if (isNaN(weekNum) || weekNum < 1 || weekNum > 5) {
+          alert('1~5 사이의 주차를 선택해주세요.');
+          return;
+        }
+        recurring = { mode: 'weekday', weekday: weekdayNum, week: weekNum };
+      }
     }
 
     if (!title.trim()) {
@@ -81,20 +134,17 @@ export function MonthlyScheduleModal({
       return;
     }
 
+    // day 값은 호환성을 위해 1로 전달 (실제 날짜는 recurring으로 계산)
     onSubmit({
-      day: dayNum,
+      day: mode === 'day' ? parseInt(day, 10) : 1,
       title: title.trim(),
       description: description.trim(),
       userId: userId === 'none' ? '' : userId,
       categoryId: categoryId === 'none' ? '' : categoryId,
+      recurring,
     });
 
-    // Reset form
-    setDay('1');
-    setTitle('');
-    setDescription('');
-    setUserId(users[0]?.id || 'none');
-    setCategoryId('none');
+    resetToDefaults();
     onClose();
   };
 
@@ -103,23 +153,19 @@ export function MonthlyScheduleModal({
       e.preventDefault();
       e.stopPropagation();
     }
-    setDay('1');
-    setTitle('');
-    setDescription('');
-    setUserId(users[0]?.id || 'none');
-    setCategoryId('none');
+    resetToDefaults();
     onClose();
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div 
-        className="absolute inset-0 bg-black/50" 
+      <div
+        className="absolute inset-0 bg-black/50"
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
           handleClose();
-        }} 
+        }}
       />
       <div className="relative bg-card rounded-xl shadow-xl w-full max-w-md mx-4 p-6 max-h-[90vh] overflow-y-auto">
         <button
@@ -138,32 +184,141 @@ export function MonthlyScheduleModal({
           {editingSchedule ? '매월 스케줄 수정' : '매월 스케줄 추가'}
         </h2>
         <p className="text-sm text-muted-foreground mb-6">
-          {editingSchedule 
+          {editingSchedule
             ? '매월 반복되는 모든 스케줄이 일괄 수정됩니다'
             : '현재 연도와 다음 연도 24개월에 자동 등록됩니다'}
         </p>
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          {/* Day Input */}
+          {/* 반복 방식 선택 */}
           <div className="space-y-2">
-            <Label htmlFor="day">매월 날짜</Label>
-            <div className="flex items-center gap-2">
-              <Input
-                id="day"
-                type="number"
-                min="1"
-                max="31"
-                value={day}
-                onChange={(e) => setDay(e.target.value)}
-                className="w-24"
-                required
-              />
-              <span className="text-sm text-muted-foreground">일</span>
+            <Label>반복 방식</Label>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setMode('day')}
+                className={cn(
+                  'h-10 rounded-md border text-sm font-medium transition-colors',
+                  mode === 'day'
+                    ? 'bg-primary text-primary-foreground border-primary'
+                    : 'bg-background hover:bg-muted border-input'
+                )}
+              >
+                날짜로 지정
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('weekday')}
+                className={cn(
+                  'h-10 rounded-md border text-sm font-medium transition-colors',
+                  mode === 'weekday'
+                    ? 'bg-primary text-primary-foreground border-primary'
+                    : 'bg-background hover:bg-muted border-input'
+                )}
+              >
+                요일로 지정
+              </button>
             </div>
-            <p className="text-xs text-muted-foreground">
-              매월 반복될 날짜 (1~31일). 해당 날짜가 없는 달은 자동 생략됩니다.
-            </p>
           </div>
+
+          {/* 날짜 모드 */}
+          {mode === 'day' && (
+            <div className="space-y-2">
+              <Label htmlFor="day">매월 날짜</Label>
+              <div className="flex items-center gap-2">
+                <Input
+                  id="day"
+                  type="number"
+                  min="1"
+                  max="31"
+                  value={day}
+                  onChange={(e) => setDay(e.target.value)}
+                  className="w-24"
+                  required
+                />
+                <span className="text-sm text-muted-foreground">일</span>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                매월 반복될 날짜 (1~31일). 해당 날짜가 없는 달은 자동 생략됩니다.
+              </p>
+            </div>
+          )}
+
+          {/* 요일 모드 */}
+          {mode === 'weekday' && (
+            <div className="space-y-3">
+              <div className="space-y-2">
+                <Label>주차</Label>
+                <div className="grid grid-cols-3 gap-2">
+                  {[1, 2, 3, 4, 5].map((w) => (
+                    <button
+                      key={w}
+                      type="button"
+                      disabled={isLastWeek}
+                      onClick={() => setWeek(String(w))}
+                      className={cn(
+                        'h-9 rounded-md border text-sm transition-colors',
+                        !isLastWeek && week === String(w)
+                          ? 'bg-primary text-primary-foreground border-primary'
+                          : 'bg-background hover:bg-muted border-input',
+                        isLastWeek && 'opacity-40 cursor-not-allowed'
+                      )}
+                    >
+                      {w}째주
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setIsLastWeek(!isLastWeek)}
+                    className={cn(
+                      'h-9 rounded-md border text-sm transition-colors',
+                      isLastWeek
+                        ? 'bg-primary text-primary-foreground border-primary'
+                        : 'bg-background hover:bg-muted border-input'
+                    )}
+                  >
+                    마지막주
+                  </button>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  5째주가 없는 달은 자동 생략됩니다.
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <Label>요일</Label>
+                <div className="grid grid-cols-7 gap-1">
+                  {WEEKDAY_LABELS.map((label, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => setWeekday(String(idx))}
+                      className={cn(
+                        'h-9 rounded-md border text-sm transition-colors',
+                        weekday === String(idx)
+                          ? idx === 0
+                            ? 'bg-red-500 text-white border-red-500'
+                            : idx === 6
+                              ? 'bg-blue-500 text-white border-blue-500'
+                              : 'bg-primary text-primary-foreground border-primary'
+                          : 'bg-background hover:bg-muted border-input'
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="p-2 rounded-lg bg-muted/50 text-xs text-muted-foreground">
+                설정: <strong className="text-foreground">
+                  {isLastWeek
+                    ? `매월 마지막 ${WEEKDAY_LABELS[parseInt(weekday, 10)]}요일`
+                    : `매월 ${week}째주 ${WEEKDAY_LABELS[parseInt(weekday, 10)]}요일`}
+                </strong>
+              </div>
+            </div>
+          )}
 
           {/* Title Input */}
           <div className="space-y-2">
@@ -205,7 +360,7 @@ export function MonthlyScheduleModal({
                 <SelectContent>
                   <SelectItem value="none">없음</SelectItem>
                   {categories
-                    .filter(cat => cat.name !== '생일')
+                    .filter((cat) => cat.name !== '생일')
                     .map((category) => (
                       <SelectItem key={category.id} value={category.id}>
                         {category.name}
@@ -239,14 +394,14 @@ export function MonthlyScheduleModal({
 
           {/* Action Buttons */}
           <div className="flex gap-2 pt-2">
-            <Button 
-              type="button" 
-              variant="outline" 
+            <Button
+              type="button"
+              variant="outline"
               onClick={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
                 handleClose();
-              }} 
+              }}
               className="flex-1"
             >
               취소

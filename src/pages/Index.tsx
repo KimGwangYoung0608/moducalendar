@@ -12,7 +12,13 @@ import { MonthlyScheduleList } from '@/components/calendar/MonthlyScheduleList';
 import { useCalendarStore } from '@/hooks/useCalendarStore';
 import { getKoreanHolidays, getHolidayForDate } from '@/utils/koreanHolidays';
 import { solarToLunar } from '@/utils/lunarCalendar';
-import { Schedule, ScheduleFile } from '@/types/calendar';
+import {
+  buildMonthlyDates,
+  matchesRecurring,
+  recurringKey,
+  resolveRecurringDate,
+} from '@/utils/monthlyRecurrence';
+import { Schedule, ScheduleFile, RecurringInfo } from '@/types/calendar';
 
 // Helper function to get last Monday of a month
 const getLastMondayOfMonth = (year: number, month: number): Date => {
@@ -429,103 +435,116 @@ const Index = () => {
     return getHolidayForDate(dateStr, holidays);
   };
 
-  // 매월 반복 스케줄 추가
+  // 매월 반복 스케줄 추가 (날짜/요일 패턴 모두 지원)
   const handleAddMonthlySchedule = async (data: {
     day: number;
     title: string;
     description: string;
     userId: string;
     categoryId: string;
+    recurring: RecurringInfo;
   }) => {
-    const currentYear = new Date().getFullYear();
-    const schedulesToAdd: Array<{
-      title: string;
-      description: string;
-      date: string;
-      userId: string;
-      categoryId: string;
-    }> = [];
-    
-    // 현재 연도와 다음 연도에 걸쳐 스케줄 생성
-    for (let year = currentYear; year <= currentYear + 1; year++) {
-      for (let month = 1; month <= 12; month++) {
-        // 해당 달에 해당 날짜가 존재하는지 확인
-        const lastDayOfMonth = new Date(year, month, 0).getDate();
-        if (data.day <= lastDayOfMonth) {
-          const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(data.day).padStart(2, '0')}`;
-          
-          schedulesToAdd.push({
-            title: data.title,
-            description: data.description,
-            date: dateStr,
-            userId: data.userId,
-            categoryId: data.categoryId,
-          });
-        }
-      }
-    }
+    const dates = buildMonthlyDates(data.recurring);
+    const schedulesToAdd = dates.map(dateStr => ({
+      title: data.title,
+      description: data.description,
+      date: dateStr,
+      userId: data.userId,
+      categoryId: data.categoryId,
+      recurring: data.recurring,
+    }));
 
     console.log(`📅 매월 스케줄 추가 시작: ${data.title} (총 ${schedulesToAdd.length}개)`);
-    
+
     // 배치로 스케줄 추가 (약간의 딜레이를 두어 Firebase 부하 분산)
     for (let i = 0; i < schedulesToAdd.length; i++) {
       await addSchedule(schedulesToAdd[i]);
       if (i % 6 === 5) {
-        // 6개마다 짧은 딜레이
         await new Promise(resolve => setTimeout(resolve, 100));
       }
     }
-    
+
     console.log(`✅ 매월 스케줄 추가 완료: ${data.title}`);
   };
 
   // 매월 반복 스케줄 수정
   const handleUpdateMonthlySchedule = (
-    day: number,
+    oldRecurring: RecurringInfo,
     oldTitle: string,
     updates: {
-      day?: number;
       title?: string;
       description?: string;
       userId?: string;
       categoryId?: string;
+      recurring: RecurringInfo;
     }
   ) => {
-    // 해당 day와 title을 가진 모든 스케줄 찾기
+    // 동일 패턴 + 동일 제목을 가진 모든 스케줄 찾기
     const targetSchedules = schedules.filter(s => {
-      const scheduleDay = parseInt(s.date.split('-')[2]);
-      return scheduleDay === day && s.title === oldTitle;
+      if (s.title !== oldTitle) return false;
+      const category = settings.categories.find(c => c.id === s.categoryId);
+      if (category && category.name === '생일') return false;
+      if (s.title.includes('🎂')) return false;
+      return matchesRecurring(s, oldRecurring);
     });
 
-    // 각 스케줄 업데이트
+    const currentYear = new Date().getFullYear();
+
     targetSchedules.forEach(schedule => {
+      const [year, month] = schedule.date.split('-').map(Number);
       const updatedData: Partial<Schedule> = {};
-      
+
       if (updates.title !== undefined) updatedData.title = updates.title;
       if (updates.description !== undefined) updatedData.description = updates.description;
       if (updates.userId !== undefined) updatedData.userId = updates.userId;
       if (updates.categoryId !== undefined) updatedData.categoryId = updates.categoryId;
-      
-      // 날짜 변경이 있는 경우
-      if (updates.day !== undefined && updates.day !== day) {
-        const [year, month] = schedule.date.split('-');
-        const newDate = `${year}-${month}-${String(updates.day).padStart(2, '0')}`;
+      updatedData.recurring = updates.recurring;
+
+      // 패턴이 변경된 경우 날짜 재계산
+      if (recurringKey(updates.recurring) !== recurringKey(oldRecurring)) {
+        const newDate = resolveRecurringDate(year, month, updates.recurring);
+        if (!newDate) {
+          // 새 패턴이 해당 월에 존재하지 않으면 삭제
+          deleteSchedule(schedule.id);
+          return;
+        }
         updatedData.date = newDate;
       }
-      
+
       updateSchedule(schedule.id, updatedData);
     });
+
+    // 패턴이 바뀌어 기존 연도 범위에 없던 날짜가 생길 수 있으므로 누락분 보충
+    if (recurringKey(updates.recurring) !== recurringKey(oldRecurring)) {
+      const existingDates = new Set(
+        targetSchedules.map(s => s.date)
+      );
+      const desiredDates = buildMonthlyDates(updates.recurring, currentYear);
+      const missing = desiredDates.filter(d => !existingDates.has(d));
+      missing.forEach(async (dateStr, i) => {
+        await new Promise(resolve => setTimeout(resolve, i * 100));
+        addSchedule({
+          title: updates.title ?? oldTitle,
+          description: updates.description ?? '',
+          date: dateStr,
+          userId: updates.userId ?? '',
+          categoryId: updates.categoryId ?? '',
+          recurring: updates.recurring,
+        });
+      });
+    }
   };
 
   // 매월 반복 스케줄 삭제
-  const handleDeleteMonthlySchedule = (day: number, title: string) => {
-    // 해당 day와 title을 가진 모든 스케줄 찾기
+  const handleDeleteMonthlySchedule = (recurring: RecurringInfo, title: string) => {
     const targetSchedules = schedules.filter(s => {
-      const scheduleDay = parseInt(s.date.split('-')[2]);
-      return scheduleDay === day && s.title === title;
+      if (s.title !== title) return false;
+      const category = settings.categories.find(c => c.id === s.categoryId);
+      if (category && category.name === '생일') return false;
+      if (s.title.includes('🎂')) return false;
+      return matchesRecurring(s, recurring);
     });
 
-    // 각 스케줄 삭제
     targetSchedules.forEach(schedule => {
       deleteSchedule(schedule.id);
     });

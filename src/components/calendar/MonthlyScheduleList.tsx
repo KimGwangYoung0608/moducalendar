@@ -2,9 +2,15 @@ import { useMemo, useState } from 'react';
 import { Calendar, Plus, Pencil, Trash2, ChevronDown, ChevronUp } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Schedule, User, Category } from '@/types/calendar';
+import { Schedule, User, Category, RecurringInfo } from '@/types/calendar';
 import { cn } from '@/lib/utils';
 import { MonthlyScheduleModal } from './MonthlyScheduleModal';
+import {
+  formatRecurringLabel,
+  formatRecurringBadge,
+  getScheduleRecurring,
+  recurringKey,
+} from '@/utils/monthlyRecurrence';
 
 interface MonthlyScheduleListProps {
   schedules: Schedule[];
@@ -16,35 +22,30 @@ interface MonthlyScheduleListProps {
     description: string;
     userId: string;
     categoryId: string;
+    recurring: RecurringInfo;
   }) => void;
   onUpdateMonthlySchedule: (
-    day: number,
+    oldRecurring: RecurringInfo,
     oldTitle: string,
     updates: {
-      day?: number;
       title?: string;
       description?: string;
       userId?: string;
       categoryId?: string;
+      recurring: RecurringInfo;
     }
   ) => void;
-  onDeleteMonthlySchedule: (day: number, title: string) => void;
+  onDeleteMonthlySchedule: (recurring: RecurringInfo, title: string) => void;
 }
 
 interface MonthlyScheduleGroup {
+  recurring: RecurringInfo;
   day: number;
   title: string;
   description: string;
   userId: string;
   categoryId: string;
   count: number;
-  schedules: Array<{
-    day: number;
-    title: string;
-    description: string;
-    userId: string;
-    categoryId: string;
-  }>;
 }
 
 interface GroupedSchedule {
@@ -80,34 +81,22 @@ export function MonthlyScheduleList({
         return;
       }
 
-      const day = parseInt(schedule.date.split('-')[2]);
-      const key = `${day}-${schedule.title}`;
+      const recurring = getScheduleRecurring(schedule);
+      const key = `${recurringKey(recurring)}|${schedule.title}`;
+      const day = parseInt(schedule.date.split('-')[2], 10);
 
       if (scheduleMap.has(key)) {
         const existing = scheduleMap.get(key)!;
         existing.count++;
-        existing.schedules.push({
-          day,
-          title: schedule.title,
-          description: schedule.description,
-          userId: schedule.userId,
-          categoryId: schedule.categoryId,
-        });
       } else {
         scheduleMap.set(key, {
+          recurring,
           day,
           title: schedule.title,
           description: schedule.description,
           userId: schedule.userId,
           categoryId: schedule.categoryId,
           count: 1,
-          schedules: [{
-            day,
-            title: schedule.title,
-            description: schedule.description,
-            userId: schedule.userId,
-            categoryId: schedule.categoryId,
-          }],
         });
       }
     });
@@ -115,7 +104,18 @@ export function MonthlyScheduleList({
     // 최소 2개 이상의 스케줄이 있는 것만 반복 스케줄로 간주
     return Array.from(scheduleMap.values())
       .filter(group => group.count >= 2)
-      .sort((a, b) => a.day - b.day);
+      .sort((a, b) => {
+        if (a.recurring.mode !== b.recurring.mode) {
+          return a.recurring.mode === 'day' ? -1 : 1;
+        }
+        if (a.recurring.mode === 'day') {
+          return (a.recurring.day ?? 0) - (b.recurring.day ?? 0);
+        }
+        const aw = a.recurring.isLast ? 99 : (a.recurring.week ?? 0);
+        const bw = b.recurring.isLast ? 99 : (b.recurring.week ?? 0);
+        if (aw !== bw) return aw - bw;
+        return (a.recurring.weekday ?? 0) - (b.recurring.weekday ?? 0);
+      });
   }, [schedules, categories]);
 
   // 같은 제목끼리 그룹화
@@ -131,7 +131,7 @@ export function MonthlyScheduleList({
 
     return Array.from(grouped.entries()).map(([title, items]) => ({
       title,
-      items: items.sort((a, b) => a.day - b.day),
+      items,
     }));
   }, [monthlySchedules]);
 
@@ -179,8 +179,9 @@ export function MonthlyScheduleList({
   const handleDelete = (e: React.MouseEvent, schedule: MonthlyScheduleGroup) => {
     e.preventDefault();
     e.stopPropagation();
-    if (confirm(`매월 ${schedule.day}일의 "${schedule.title}" 스케줄을 모두 삭제하시겠습니까? (총 ${schedule.count}개)`)) {
-      onDeleteMonthlySchedule(schedule.day, schedule.title);
+    const label = formatRecurringLabel(schedule.recurring);
+    if (confirm(`${label}의 "${schedule.title}" 스케줄을 모두 삭제하시겠습니까? (총 ${schedule.count}개)`)) {
+      onDeleteMonthlySchedule(schedule.recurring, schedule.title);
     }
   };
 
@@ -190,10 +191,17 @@ export function MonthlyScheduleList({
     description: string;
     userId: string;
     categoryId: string;
+    recurring: RecurringInfo;
   }) => {
     if (editingSchedule) {
       // 수정
-      onUpdateMonthlySchedule(editingSchedule.day, editingSchedule.title, data);
+      onUpdateMonthlySchedule(editingSchedule.recurring, editingSchedule.title, {
+        title: data.title,
+        description: data.description,
+        userId: data.userId,
+        categoryId: data.categoryId,
+        recurring: data.recurring,
+      });
     } else {
       // 추가
       onAddMonthlySchedule(data);
@@ -230,7 +238,7 @@ export function MonthlyScheduleList({
               {groupedSchedules.map((group) => {
                 const isExpanded = expandedTitles.has(group.title);
                 const totalCount = group.items.reduce((sum, item) => sum + item.count, 0);
-                
+
                 return (
                   <div
                     key={group.title}
@@ -252,7 +260,7 @@ export function MonthlyScheduleList({
                         <div className="flex-1 min-w-0">
                           <h3 className="font-bold text-lg truncate">{group.title}</h3>
                           <p className="text-sm text-muted-foreground">
-                            {group.items.length}개 날짜 · 총 {totalCount}회 반복
+                            {group.items.length}개 패턴 · 총 {totalCount}회 반복
                           </p>
                         </div>
                       </div>
@@ -263,28 +271,32 @@ export function MonthlyScheduleList({
                       <div className="border-t bg-muted/20">
                         {group.items.map((schedule, index) => {
                           const categoryColor = getCategoryColor(schedule.categoryId);
-                          
+                          const badge = formatRecurringBadge(schedule.recurring);
+
                           return (
                             <div
-                              key={`${schedule.day}-${schedule.title}-${index}`}
+                              key={`${recurringKey(schedule.recurring)}-${index}`}
                               className="p-4 border-b last:border-b-0 bg-card hover:bg-muted/30 transition-colors"
                             >
                               <div className="flex items-start gap-3">
-                                {/* Day */}
+                                {/* 패턴 표시 */}
                                 <div className="flex-shrink-0 w-16 text-center">
-                                  <div className="text-2xl font-bold text-primary">
-                                    {schedule.day}
+                                  <div className="text-base font-bold text-primary leading-tight">
+                                    {badge.top}
                                   </div>
                                   <div className="text-xs text-muted-foreground">
-                                    매월
+                                    {badge.bottom}
                                   </div>
                                 </div>
 
                                 {/* Content */}
                                 <div className="flex-1 min-w-0">
-                                  <div className="flex items-center gap-2 mb-2">
+                                  <div className="flex items-center gap-2 mb-2 flex-wrap">
                                     <span className="px-2 py-0.5 bg-muted text-muted-foreground text-xs rounded-full shrink-0">
                                       {schedule.count}회
+                                    </span>
+                                    <span className="text-xs text-muted-foreground">
+                                      {formatRecurringLabel(schedule.recurring)}
                                     </span>
                                   </div>
                                   {schedule.description && (
@@ -301,7 +313,7 @@ export function MonthlyScheduleList({
                                         <span className="text-muted-foreground">•</span>
                                         <span
                                           className={cn(
-                                            "px-2 py-0.5 rounded-full",
+                                            'px-2 py-0.5 rounded-full',
                                             `bg-color-${categoryColor} text-color-${categoryColor}-foreground`
                                           )}
                                         >

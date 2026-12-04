@@ -173,7 +173,12 @@ export function useCalendarStore() {
       if (newSchedule.address) {
         scheduleData.address = newSchedule.address;
       }
-      
+
+      // Add recurring pattern if present
+      if (newSchedule.recurring) {
+        scheduleData.recurring = newSchedule.recurring;
+      }
+
       await setDoc(doc(db, SCHEDULES_COLLECTION, newSchedule.id), scheduleData);
     } catch (error) {
       console.error('Failed to add schedule to Firebase:', error);
@@ -272,7 +277,12 @@ export function useCalendarStore() {
       if (updatedSchedule.address) {
         scheduleData.address = updatedSchedule.address;
       }
-      
+
+      // Preserve/update recurring pattern
+      if (updatedSchedule.recurring) {
+        scheduleData.recurring = updatedSchedule.recurring;
+      }
+
       await setDoc(doc(db, SCHEDULES_COLLECTION, id), scheduleData);
     } catch (error) {
       console.error('Failed to update schedule in Firebase:', error);
