@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -70,9 +70,28 @@ export function MonthlyScheduleModal({
     setCategoryId('none');
   };
 
-  // Reset form when modal opens/closes or editing schedule changes
+  // 사용자 목록은 5초마다 새 배열로 교체되므로, "누구를 편집 중인지"만 추적한다.
+  // 이렇게 해야 입력 중에 폼이 초기화되지 않는다.
+  const editingKey = editingSchedule
+    ? `${editingSchedule.day}-${editingSchedule.title}-${
+        editingSchedule.recurring
+          ? `${editingSchedule.recurring.mode}-${editingSchedule.recurring.day ?? ''}-${
+              editingSchedule.recurring.week ?? ''
+            }-${editingSchedule.recurring.weekday ?? ''}-${editingSchedule.recurring.isLast ? 1 : 0}`
+          : ''
+      }`
+    : 'new';
+
+  // 모달이 열린 상태에서 편집 대상이 바뀐 경우에만 폼을 채운다.
+  const initializedKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      initializedKeyRef.current = null;
+      return;
+    }
+
+    // 이미 이 대상으로 초기화했다면 다시 채우지 않는다 (입력 보존)
+    if (initializedKeyRef.current === editingKey) return;
 
     if (editingSchedule) {
       const r: RecurringInfo =
@@ -99,7 +118,10 @@ export function MonthlyScheduleModal({
     } else {
       resetToDefaults();
     }
-  }, [isOpen, editingSchedule, users]);
+
+    initializedKeyRef.current = editingKey;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, editingKey]);
 
   if (!isOpen) return null;
 

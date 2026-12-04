@@ -120,14 +120,9 @@ export function useCalendarStore() {
     };
   }, [loadFromFirebase]);
 
-  // Auto-refresh every 5 seconds as backup
-  useEffect(() => {
-    const interval = setInterval(() => {
-      loadFromFirebase();
-    }, 5000);
-
-    return () => clearInterval(interval);
-  }, [loadFromFirebase]);
+  // 참고: onSnapshot 실시간 리스너가 이미 동기화를 담당하므로
+  // 5초 주기 폴링은 제거했습니다. (폴링이 매번 새 배열을 만들어
+  // 입력 중인 폼이 초기화되는 문제의 원인이었습니다.)
 
   // Save settings to Firebase
   const updateSettings = async (newSettings: CalendarSettings) => {
